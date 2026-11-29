@@ -12,6 +12,30 @@
 
 O CLI não recebe nem salva a senha em opção de linha de comando. Isso evita que ela apareça no histórico do shell ou na lista de processos.
 
+## Bloqueio de login (`SIGN_IN_GATE`) e código por e-mail
+
+A Hubla registrou uma função de bloqueio no login do Firebase. Quando ela exige verificação, `accounts:signInWithPassword` responde HTTP 400 com `BLOCKING_FUNCTION_ERROR_RESPONSE` e o marcador `SIGN_IN_GATE.<base64url>` na mensagem. O JSON decodificado tem `result` e, conforme o caso, `challengeId` (43 caracteres), `nextRetryDate` ou `blockedUntil`. O CLI decodifica o marcador com as mesmas regras do portal:
+
+| `result` | Erro no CLI | Significado |
+| --- | --- | --- |
+| `MFA_REQUIRED` | `MfaRequiredError` | A Hubla enviou um código de 6 dígitos ao e-mail; `nextRetryDate` é o primeiro horário para pedir outro. |
+| `MFA_BLOCKED` | `SignInGateError` | Tentativas esgotadas até `blockedUntil`. |
+| `PASSWORD_CHANGE_REQUIRED` | `SignInGateError` | A Hubla exige troca de senha e enviou o link por e-mail. |
+| `USER_DISABLED`, `PROVIDER_NOT_ALLOWED`, `SIGN_IN_UNAVAILABLE` | `SignInGateError` | Conta bloqueada, login por senha não permitido ou indisponível; marcador malformado conta como indisponível. |
+
+Depois de um bloqueio, a mesma instância de `HublaAuth` não tenta a senha de novo: `get_token()`, a repetição após HTTP 401 e `login()` devolvem o mesmo erro sem rede. O `challengeId` fica só em memória e não aparece em `str()`, `repr()`, logs ou arquivos.
+
+`hubla-cli login --interactive` conclui o desafio pelo fluxo oficial do portal:
+
+1. login por senha uma única vez;
+2. com `MFA_REQUIRED`, pede o código com entrada oculta (só em terminal interativo; nunca por argumento, ambiente ou stdin redirecionado);
+3. `POST https://backend-bff-web.platform.hub.la/api/v1/auth/signin/password/verify-code` com `{"challengeId": "...", "code": 123456}` (número), sem `Authorization`;
+4. a resposta `200/201 {"token": "..."}` traz um custom token, trocado em `accounts:signInWithCustomToken` por ID token e token renovável (login por custom token não passa pela função de bloqueio);
+5. erros: `verify-code-invalid` (pode digitar de novo, até 3 vezes), `code-expired`, `blocked-user-auth-attempt` (cerca de 15 minutos) e `user-disabled`;
+6. lê `/business` e só então salva o token renovável.
+
+O CLI guarda em `profiles/<perfil>.login-gate.json` (`0600`) apenas o resultado e as datas do último bloqueio, nunca o desafio ou o código, e recusa um novo login antes de `nextRetryDate`/`blockedUntil`. O portal não tem opção “confiar neste dispositivo”; ele envia ao BFF o cabeçalho `x-device-data` (impressão digital do navegador, cookie de 30 dias), que o CLI não gera.
+
 ## Armazenamento
 
 A ordem é:
@@ -19,13 +43,19 @@ A ordem é:
 1. cofre suportado pela biblioteca `keyring` e pelo sistema operacional;
 2. arquivo privado no diretório retornado por `platformdirs`.
 
-O arquivo contém e-mail, tipo de armazenamento e, apenas no fallback, token renovável. Em POSIX, o diretório recebe `0700` e o arquivo `0600`. A gravação usa arquivo temporário e `os.replace` para evitar perfil parcial.
+O arquivo contém e-mail, tipo de armazenamento, método do login (`password` ou `password+email_code`), data e, apenas no fallback, token renovável. Em POSIX, o diretório recebe `0700` e o arquivo `0600`. A gravação usa arquivo temporário e `os.replace` para evitar perfil parcial. Um arquivo de sessão com permissão para grupo ou outros usuários é recusado até ser corrigido (`chmod 600`).
+
+O token renovável dá acesso de leitura e escrita a tudo o que a conta faz no portal, sem senha e sem novo código, até ser revogado. Para revogar de verdade, troque a senha da conta na Hubla (o Firebase invalida os tokens renováveis) ou peça ao suporte; `logout` apaga só a cópia local.
 
 A senha nunca faz parte do formato salvo.
 
 ## Renovação
 
-O ID token fica apenas em memória. Antes da expiração, o cliente usa o token renovável para obter outro. Depois de uma resposta 401, faz uma única renovação forçada e uma única repetição da requisição.
+O ID token fica apenas em memória. Antes da expiração, o cliente usa o token renovável para obter outro. Depois de uma resposta 401, faz uma única renovação forçada e uma única repetição da requisição. Se a Hubla devolver um token renovável novo, ele substitui o salvo no perfil.
+
+Ordem da sessão do portal: `HUBLA_REFRESH_TOKEN` (só no perfil `default`), depois a sessão salva pelo login. Sem sessão, ou com a renovação recusada (`TOKEN_EXPIRED`, `INVALID_REFRESH_TOKEN`, conta desativada), o cliente levanta `PortalSessionExpiredError` (“sessão do portal expirada: rode hubla login --interactive”) e não tenta a senha. Falha de rede na renovação é relatada como erro de rede, não como sessão expirada. O login por senha com `HUBLA_EMAIL`/`HUBLA_PASSWORD` só acontece com `--allow-password-login` ou `HublaClient.from_profile(allow_password_login=True)`; `HublaAuth.from_environment()` também ignora `HUBLA_PASSWORD` sem essa opção.
+
+`hubla-cli login --status` informa se a sessão salva funciona (renova o ID token e lê `/business`), com origem, armazenamento, caminho, permissão do arquivo, método do login e o último bloqueio. Nunca faz login por senha. Código de saída 0 com sessão válida e 2 nos demais casos.
 
 O transporte não implementa repetição automática genérica para timeout ou erro 5xx. Isso evita duplicar operações financeiras ou destrutivas.
 
@@ -33,7 +63,7 @@ O transporte não implementa repetição automática genérica para timeout ou e
 
 Cada `--profile NOME` usa metadados e entrada de cofre próprios. Nomes são validados e não podem conter separador de diretório, o que impede escape do diretório de configuração.
 
-O perfil `default` pode usar `HUBLA_REFRESH_TOKEN` ou `HUBLA_EMAIL`/`HUBLA_PASSWORD` do ambiente. Um perfil nomeado **não** herda essas credenciais: exige seu próprio login salvo. Isso evita consultar ou alterar a conta errada quando o ambiente contém credenciais de outro proprietário.
+O perfil `default` pode usar `HUBLA_REFRESH_TOKEN` do ambiente e, só com `--allow-password-login`, `HUBLA_EMAIL`/`HUBLA_PASSWORD`. Um perfil nomeado **não** herda essas credenciais: exige seu próprio login salvo. Isso evita consultar ou alterar a conta errada quando o ambiente contém credenciais de outro proprietário.
 
 `--profile` escolhe a identidade que faz login. `--account USER_ID` escolhe, apenas durante um comando, uma conta presente em `account accessible` para a qual aquela identidade recebeu colaboração. O CLI verifica o `userId`, solicita um custom token em `POST /user/roleplay/sign-in`, troca esse token pela sessão Firebase oficial e confere `GET /user/roleplay/reference` antes de executar a ação. O token da conta assumida fica somente em memória, não substitui nem persiste o perfil de login. Não selecione contas por nome ambíguo.
 
@@ -54,6 +84,6 @@ painel da Hubla se vazar.
 
 ## Logout
 
-`hubla-cli logout` remove primeiro a entrada correspondente do cofre e só então apaga os metadados do perfil. Se o cofre estiver bloqueado ou falhar, o comando retorna erro e preserva o perfil para não declarar um logout que não aconteceu. O comando não revoga sessões em outros dispositivos; para isso, use os controles oficiais da conta.
+`hubla-cli logout` remove primeiro a entrada correspondente do cofre e só então apaga os metadados do perfil e o registro do último bloqueio de login. Se o cofre estiver bloqueado ou falhar, o comando retorna erro e preserva o perfil para não declarar um logout que não aconteceu. O comando não revoga sessões em outros dispositivos; para isso, use os controles oficiais da conta.
 
-Quando a autenticação vem de `HUBLA_REFRESH_TOKEN` ou de `HUBLA_EMAIL`/`HUBLA_PASSWORD`, `logout` retorna erro e orienta a remover essas variáveis do processo. O CLI não pode apagar o segredo mantido pelo ambiente que o iniciou.
+Quando a sessão vem de `HUBLA_REFRESH_TOKEN`, `logout` retorna erro e orienta a remover a variável do processo. `HUBLA_EMAIL`/`HUBLA_PASSWORD` no ambiente não impedem o logout, porque não são usados sem `--allow-password-login`. O CLI não pode apagar o segredo mantido pelo ambiente que o iniciou.

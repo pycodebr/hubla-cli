@@ -6,6 +6,32 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o 
 
 ## [Não lançado]
 
+### Adicionado
+
+- `hubla-cli login --interactive`: login do portal com o código de verificação enviado por e-mail quando a Hubla
+  responde `SIGN_IN_GATE` (`MFA_REQUIRED`). Só roda em terminal interativo; o código é pedido com entrada oculta e
+  validado em `POST /auth/signin/password/verify-code`, como no portal.
+- `hubla-cli login --status`: diz se a sessão salva do portal funciona, sem login por senha (saída 0 ou 2).
+- Opção global `--allow-password-login` (biblioteca: `allow_password_login=True`), única forma de permitir login por
+  `HUBLA_EMAIL`/`HUBLA_PASSWORD`.
+- Erros `SignInGateError`, `MfaRequiredError`, `VerificationCodeError` e `PortalSessionExpiredError`.
+- Registro local (`0600`) do último bloqueio de login, sem desafio nem código, para não pedir outro e-mail antes de
+  `nextRetryDate`.
+
+### Alterado
+
+- A sessão salva do perfil tem prioridade sobre `HUBLA_EMAIL`/`HUBLA_PASSWORD`; sem sessão, ou com a sessão recusada,
+  o cliente falha com “sessão do portal expirada: rode hubla login --interactive” em vez de entrar por senha.
+- Token renovável devolvido na renovação substitui o salvo; arquivo de sessão com permissão aberta é recusado.
+- `logout` apaga a sessão salva mesmo com `HUBLA_EMAIL`/`HUBLA_PASSWORD` no ambiente (só recusa com
+  `HUBLA_REFRESH_TOKEN`).
+
+### Corrigido
+
+- O bloqueio `SIGN_IN_GATE` deixou de aparecer como “credenciais inválidas”, e o cliente não repete o login por senha
+  depois dele (nem na repetição após HTTP 401).
+- Falha de rede na autenticação é relatada como erro de rede (`AuthNetworkError`).
+
 ## [0.4.1] - 2026-11-09
 
 ### Corrigido

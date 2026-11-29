@@ -9,18 +9,32 @@ import sys
 import tempfile
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import typer
 from rich.console import Console
 
-from hubla_cli.auth import FirebaseConfigResolver, HublaAuth
+from hubla_cli.auth import FirebaseConfigResolver, HublaAuth, format_gate_time
 from hubla_cli.catalog import build_catalog, invoke_resource
 from hubla_cli.client import BACKENDS, HublaClient, resolve_backend
-from hubla_cli.credentials import ApiTokenStore, CredentialStore
-from hubla_cli.errors import CommandError, HublaError, HublaHttpError
-from hubla_cli.prompts import prompt_api_token, prompt_email, prompt_password
+from hubla_cli.credentials import ApiTokenStore, CredentialStore, SignInGateStore
+from hubla_cli.errors import (
+    CommandError,
+    HublaError,
+    HublaHttpError,
+    MfaRequiredError,
+    PortalSessionExpiredError,
+    SignInGateError,
+    VerificationCodeError,
+)
+from hubla_cli.prompts import (
+    prompt_api_token,
+    prompt_email,
+    prompt_password,
+    prompt_verification_code,
+)
 from hubla_cli.public_transport import PublicApiTransport
 from hubla_cli.resources.finance import DEFAULT_FINANCE_TIMEZONE
 from hubla_cli.skills import install_skill, skill_status
@@ -69,6 +83,10 @@ class RuntimeContext:
     console: Console
     account: str | None = None
     backend: str | None = None
+    allow_password_login: bool = False
+
+
+MAX_CODE_ATTEMPTS = 3
 
 
 def _version_callback(value: bool) -> None:
@@ -104,6 +122,14 @@ def root(
         "--json",
         help="Retorna um envelope JSON estável para automações e agentes.",
     ),
+    allow_password_login: bool = typer.Option(
+        False,
+        "--allow-password-login",
+        help=(
+            "Permite, só neste comando, entrar por senha (HUBLA_EMAIL/HUBLA_PASSWORD) "
+            "quando não houver sessão salva válida. Pode gerar um e-mail de código."
+        ),
+    ),
     no_color: bool = typer.Option(
         False,
         "--no-color",
@@ -125,6 +151,7 @@ def root(
         console=Console(no_color=no_color),
         account=account,
         backend=backend,
+        allow_password_login=allow_password_login,
     )
     if backend is not None and backend.strip().lower() not in BACKENDS:
         raise typer.BadParameter("use portal, public ou auto", param_hint="--backend")
@@ -292,20 +319,29 @@ def _prepare_result(
     return result
 
 
-def get_client(profile: str, backend: str | None = None) -> HublaClient:
+def get_client(
+    profile: str,
+    backend: str | None = None,
+    allow_password_login: bool = False,
+) -> HublaClient:
     """Build the selected authenticated client. Kept separate for testing."""
-    if backend is None:
-        return HublaClient.from_profile(profile=profile)
-    return HublaClient.from_profile(profile=profile, backend=backend)
+    options: dict[str, Any] = {"profile": profile}
+    if backend is not None:
+        options["backend"] = backend
+    if allow_password_login:
+        options["allow_password_login"] = True
+    return HublaClient.from_profile(**options)
 
 
 def _client(ctx: typer.Context) -> HublaClient:
     """Resolve a local login and an explicit, per-command collaborator account."""
     runtime = _runtime(ctx)
-    if runtime.backend is None:
-        client = get_client(runtime.profile)
-    else:
-        client = get_client(runtime.profile, runtime.backend)
+    arguments: list[Any] = [runtime.profile]
+    if runtime.backend is not None or runtime.allow_password_login:
+        arguments.append(runtime.backend)
+    if runtime.allow_password_login:
+        arguments.append(True)
+    client = get_client(*arguments)
     if runtime.account is not None:
         if getattr(client, "backend", "portal") != "portal":
             raise CommandError(
@@ -315,11 +351,197 @@ def _client(ctx: typer.Context) -> HublaClient:
     return client
 
 
-def _environment_auth_configured() -> bool:
-    return bool(
-        os.getenv("HUBLA_REFRESH_TOKEN")
-        or (os.getenv("HUBLA_EMAIL") and os.getenv("HUBLA_PASSWORD"))
+def _environment_session_configured() -> bool:
+    """True when the environment supplies a renewable session token."""
+    return bool(os.getenv("HUBLA_REFRESH_TOKEN"))
+
+
+def _environment_password_configured() -> bool:
+    return bool(os.getenv("HUBLA_EMAIL") and os.getenv("HUBLA_PASSWORD"))
+
+
+def interactive_terminal() -> bool:
+    """True only when a person can type in this terminal (kept for tests)."""
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def _mask_email(email: str) -> str:
+    at = email.rfind("@")
+    return email if at < 1 else f"{email[0]}***{email[at:]}"
+
+
+def _file_mode(path: Path) -> str | None:
+    try:
+        return oct(path.stat().st_mode & 0o777)
+    except OSError:
+        return None
+
+
+def _read_verification_code(
+    auth: HublaAuth, gate: MfaRequiredError, console: Console
+) -> Any:
+    """Ask for the e-mail code (hidden) and validate it for the same challenge."""
+    for attempt in range(1, MAX_CODE_ATTEMPTS + 1):
+        code = prompt_verification_code()
+        try:
+            return auth.verify_sign_in_code(gate.challenge_id, code)
+        except VerificationCodeError as exc:
+            if not exc.retryable or attempt == MAX_CODE_ATTEMPTS:
+                raise
+            console.print(f"[yellow]{exc}. Tente de novo.[/yellow]", highlight=False)
+        finally:
+            del code
+    raise CommandError("código de verificação não confirmado")
+
+
+def _portal_login(ctx: typer.Context, email: str | None, *, interactive: bool) -> None:
+    """Password login plus the official e-mail code step, saving the session."""
+    runtime = _runtime(ctx)
+    has_terminal = interactive_terminal()
+    if interactive and not has_terminal:
+        raise CommandError(
+            "hubla login --interactive precisa de um terminal interativo; o código "
+            "nunca é aceito por argumento, variável de ambiente ou stdin"
+        )
+    gates = SignInGateStore(profile=runtime.profile)
+    wait_until = gates.wait_until()
+    if wait_until is not None:
+        raise CommandError(
+            "a Hubla só permite pedir um novo código a partir de "
+            + format_gate_time(wait_until)
+            + "; aguarde para não gerar outro e-mail"
+        )
+    selected_email = (email or prompt_email()).strip()
+    if not selected_email:
+        raise CommandError("informe o e-mail da conta Hubla")
+    password = prompt_password()
+    if not password:
+        raise CommandError("informe a senha da conta Hubla")
+    auth = HublaAuth(email=selected_email, password=password)
+    method = "password"
+    try:
+        try:
+            tokens = auth.login()
+        except SignInGateError as gate:
+            gates.record(
+                gate.result,
+                next_retry_at=gate.next_retry_at,
+                blocked_until=gate.blocked_until,
+            )
+            if not isinstance(gate, MfaRequiredError) or not has_terminal:
+                raise
+            runtime.console.print(
+                "A Hubla enviou um código de 6 dígitos para "
+                f"{_mask_email(selected_email)}. Novo envio só a partir de "
+                f"{format_gate_time(gate.next_retry_at)}.",
+                highlight=False,
+            )
+            tokens = _read_verification_code(auth, gate, runtime.console)
+            method = "password+email_code"
+        account = verify_login(auth)
+    finally:
+        del password
+    if not tokens.refresh_token:
+        raise CommandError("a Hubla não retornou uma sessão renovável")
+    store = CredentialStore(profile=runtime.profile)
+    storage = store.save(
+        selected_email,
+        tokens.refresh_token,
+        details={
+            "method": method,
+            "saved_at": datetime.now(timezone.utc).isoformat(),
+            "local_id": tokens.local_id or "",
+        },
     )
+    gates.clear()
+    _emit_success(
+        ctx,
+        {
+            "authenticated": True,
+            "email": selected_email,
+            "profile": runtime.profile,
+            "storage": storage,
+            "method": method,
+            "account_verified": bool(account is not None),
+        },
+        title="Login concluído",
+    )
+
+
+def _login_status(ctx: typer.Context) -> None:
+    """Report whether a saved portal session works, never using the password."""
+    runtime = _runtime(ctx)
+    info: dict[str, Any] = {
+        "profile": runtime.profile,
+        "portal_session": "missing",
+        "source": None,
+        "password_login_attempted": False,
+    }
+    gate = SignInGateStore(profile=runtime.profile).load()
+    if gate:
+        info["last_gate"] = {
+            key: gate[key]
+            for key in ("result", "next_retry_at", "blocked_until", "recorded_at")
+            if key in gate
+        }
+    if runtime.profile == "default" and _environment_session_configured():
+        info["source"] = "environment"
+    else:
+        store = CredentialStore(profile=runtime.profile)
+        try:
+            credentials = store.load()
+        except HublaError as exc:
+            info["portal_session"] = "unusable"
+            info["error"] = str(exc)
+            credentials = None
+        if credentials is not None:
+            info.update(
+                {
+                    "source": "saved_profile",
+                    "email": credentials.email,
+                    "storage": credentials.storage,
+                    "method": credentials.method,
+                    "saved_at": credentials.saved_at,
+                    "path": str(store.profile_path),
+                    "file_mode": _file_mode(store.profile_path),
+                }
+            )
+    if info["source"] is not None:
+        try:
+            client = get_client(runtime.profile, "portal")
+            client.account.identity()
+            info["portal_session"] = "valid"
+        except PortalSessionExpiredError as exc:
+            info["portal_session"] = "expired"
+            info["error"] = str(exc)
+        except HublaError as exc:
+            info["portal_session"] = "error"
+            info["error"] = str(exc)
+    if info["portal_session"] == "valid":
+        _emit_success(ctx, info, title="Sessão do portal")
+        return
+    if runtime.json_output:
+        typer.echo(
+            json.dumps(
+                {
+                    "ok": False,
+                    "error": {
+                        "type": "PortalSessionStatus",
+                        "message": "sessão do portal indisponível: rode hubla login "
+                        "--interactive",
+                        "status": info,
+                    },
+                },
+                ensure_ascii=False,
+            )
+        )
+    else:
+        render_data(runtime.console, info, title="Sessão do portal")
+        runtime.console.print(
+            "[bold red]Sem sessão válida do portal: rode hubla login "
+            "--interactive.[/bold red]"
+        )
+    raise typer.Exit(code=2)
 
 
 def verify_login(auth: HublaAuth) -> Any:
@@ -335,6 +557,19 @@ def login_command(
         "--email",
         help="E-mail da conta. A senha é sempre solicitada de modo interativo.",
     ),
+    interactive: bool = typer.Option(
+        False,
+        "--interactive",
+        help=(
+            "Login do portal com o código de verificação por e-mail. Exige terminal "
+            "interativo; o código é pedido com entrada oculta."
+        ),
+    ),
+    status: bool = typer.Option(
+        False,
+        "--status",
+        help="Diz se a sessão salva do portal funciona, sem login por senha.",
+    ),
     api_token: bool = typer.Option(
         False,
         "--api-token",
@@ -345,6 +580,11 @@ def login_command(
 
     def operation() -> None:
         runtime = _runtime(ctx)
+        if sum((interactive, status, api_token)) > 1:
+            raise CommandError("use só uma de --interactive, --status ou --api-token")
+        if status:
+            _login_status(ctx)
+            return
         if api_token:
             token = prompt_api_token()
             transport = PublicApiTransport(token)
@@ -364,35 +604,7 @@ def login_command(
                 title="Token da API pública salvo",
             )
             return
-        selected_email = (email or prompt_email()).strip()
-        if not selected_email:
-            raise CommandError("informe o e-mail da conta Hubla")
-        password = prompt_password()
-        if not password:
-            raise CommandError("informe a senha da conta Hubla")
-        auth = HublaAuth(email=selected_email, password=password)
-        try:
-            tokens = auth.login()
-            account = verify_login(auth)
-        finally:
-            del password
-        if not tokens.refresh_token:
-            raise CommandError("a Hubla não retornou uma sessão renovável")
-        storage = CredentialStore(profile=runtime.profile).save(
-            selected_email,
-            tokens.refresh_token,
-        )
-        _emit_success(
-            ctx,
-            {
-                "authenticated": True,
-                "email": selected_email,
-                "profile": runtime.profile,
-                "storage": storage,
-                "account_verified": bool(account is not None),
-            },
-            title="Login concluído",
-        )
+        _portal_login(ctx, email, interactive=interactive)
 
     _execute(ctx, operation)
 
@@ -404,7 +616,7 @@ def logout_command(
         False, "--api-token", help="Remove o token salvo da API pública."
     ),
 ) -> None:
-    """Remove a sessão renovável salva para o perfil atual."""
+    """Apaga a sessão renovável salva do perfil (não revoga na Hubla)."""
 
     def operation() -> None:
         runtime = _runtime(ctx)
@@ -416,15 +628,20 @@ def logout_command(
                 title="Token removido",
             )
             return
-        if runtime.profile == "default" and _environment_auth_configured():
+        if runtime.profile == "default" and _environment_session_configured():
             raise CommandError(
-                "a autenticação vem do ambiente; remova HUBLA_REFRESH_TOKEN ou "
-                "HUBLA_EMAIL/HUBLA_PASSWORD no processo que executa o CLI"
+                "a sessão vem do ambiente; remova HUBLA_REFRESH_TOKEN do processo "
+                "que executa o CLI"
             )
         CredentialStore(profile=runtime.profile).delete()
+        SignInGateStore(profile=runtime.profile).clear()
         _emit_success(
             ctx,
-            {"authenticated": False, "profile": runtime.profile},
+            {
+                "authenticated": False,
+                "profile": runtime.profile,
+                "server_side_revoked": False,
+            },
             title="Logout concluído",
         )
 
@@ -453,15 +670,22 @@ def status_command(ctx: typer.Context) -> None:
                 title="Status da API pública",
             )
             return
-        source = (
-            "environment"
-            if runtime.profile == "default" and _environment_auth_configured()
-            else "saved_profile"
-        )
-        email = os.getenv("HUBLA_EMAIL") if source == "environment" else None
-        if source == "saved_profile":
+        source = "saved_profile"
+        email = None
+        if runtime.profile == "default" and _environment_session_configured():
+            source = "environment"
+            email = os.getenv("HUBLA_EMAIL")
+        else:
             credentials = CredentialStore(profile=runtime.profile).load()
             email = credentials.email if credentials else None
+            if (
+                credentials is None
+                and runtime.profile == "default"
+                and runtime.allow_password_login
+                and _environment_password_configured()
+            ):
+                source = "environment_password"
+                email = os.getenv("HUBLA_EMAIL")
         client = _client(ctx)
         account = client.account.identity()
         _emit_success(
@@ -500,7 +724,7 @@ def doctor_command(ctx: typer.Context) -> None:
             checks["firebase_public_config"]["ok"] = True
         except HublaError as exc:
             checks["firebase_public_config"]["error"] = str(exc)
-        if runtime.profile == "default" and _environment_auth_configured():
+        if runtime.profile == "default" and _environment_session_configured():
             checks["credentials"] = {
                 "ok": True,
                 "profile": runtime.profile,
@@ -515,6 +739,16 @@ def doctor_command(ctx: typer.Context) -> None:
                 checks["credentials"]["source"] = "saved_profile"
                 if credentials:
                     checks["credentials"]["email"] = credentials.email
+                elif (
+                    runtime.profile == "default"
+                    and runtime.allow_password_login
+                    and _environment_password_configured()
+                ):
+                    checks["credentials"].update(
+                        {"ok": True, "source": "environment_password"}
+                    )
+                else:
+                    checks["credentials"]["hint"] = "rode hubla login --interactive"
             except HublaError as exc:
                 checks["credentials"]["error"] = str(exc)
 

@@ -4,6 +4,7 @@ from hubla_cli.auth import AuthTokens, FirebaseConfigResolver, HublaAuth
 from hubla_cli.client import HublaClient
 from hubla_cli.errors import (
     AmbiguousMemberError,
+    AuthNetworkError,
     CohortReadbackError,
     CommandError,
     ConfirmationRequired,
@@ -16,13 +17,18 @@ from hubla_cli.errors import (
     MemberFilterIgnoredError,
     MemberLookupError,
     MemberNotFoundError,
+    MfaRequiredError,
     PaginationError,
+    PortalSessionExpiredError,
+    SignInGateError,
+    VerificationCodeError,
 )
 from hubla_cli.pagination import PaginatedResult, PaginationResult, collect_paginated
 from hubla_cli.version import __version__
 
 __all__ = [
     "AuthTokens",
+    "AuthNetworkError",
     "AmbiguousMemberError",
     "CohortReadbackError",
     "CommandError",
@@ -39,7 +45,11 @@ __all__ = [
     "MemberFilterIgnoredError",
     "MemberLookupError",
     "MemberNotFoundError",
+    "MfaRequiredError",
     "PaginationError",
+    "PortalSessionExpiredError",
+    "SignInGateError",
+    "VerificationCodeError",
     "PaginatedResult",
     "PaginationResult",
     "collect_paginated",

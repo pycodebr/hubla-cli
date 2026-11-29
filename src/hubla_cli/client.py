@@ -6,13 +6,14 @@ import os
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from hubla_cli.auth import HublaAuth
+from hubla_cli.auth import SESSION_MISSING_MESSAGE, HublaAuth
 from hubla_cli.credentials import ApiTokenStore, CredentialStore
 from hubla_cli.errors import (
     ConfirmationRequired,
     CredentialError,
     HublaAuthError,
     HublaContractError,
+    PortalSessionExpiredError,
     PublicApiUnsupported,
 )
 from hubla_cli.public_transport import TOKEN_ENV, PublicApiTransport
@@ -142,9 +143,18 @@ class HublaClient:
         credential_store: CredentialStore | None = None,
         token_store: ApiTokenStore | None = None,
         backend: str | None = None,
+        allow_password_login: bool = False,
         **kwargs: Any,
     ) -> HublaClient:
-        """Build a client from environment variables or a saved login profile."""
+        """Build a client from a saved portal session or the environment.
+
+        Portal session order: ``HUBLA_REFRESH_TOKEN`` (default profile only),
+        then the session saved by ``hubla login --interactive``. A password
+        login (``HUBLA_EMAIL``/``HUBLA_PASSWORD``, default profile only) is
+        attempted only with ``allow_password_login=True``; otherwise a missing
+        or refused session raises :class:`PortalSessionExpiredError` instead
+        of triggering Hubla's e-mail verification again.
+        """
         selected = resolve_backend(backend)
         if selected != "portal":
             token = (
@@ -165,6 +175,7 @@ class HublaClient:
                     profile=profile,
                     credential_store=credential_store,
                     backend="portal",
+                    allow_password_login=allow_password_login,
                 )
             except CredentialError:
                 return cls(**kwargs)
@@ -172,26 +183,48 @@ class HublaClient:
         env_email = os.getenv("HUBLA_EMAIL")
         env_password = os.getenv("HUBLA_PASSWORD")
         env_refresh = os.getenv("HUBLA_REFRESH_TOKEN")
-        if profile == "default" and (env_refresh or (env_email and env_password)):
+        password_allowed = bool(
+            allow_password_login and profile == "default" and env_email and env_password
+        )
+        if profile == "default" and env_refresh:
             return cls(
                 auth=HublaAuth.from_environment(
                     email=env_email,
                     refresh_token=env_refresh,
+                    allow_password_login=password_allowed,
                 ),
                 **kwargs,
             )
         store = credential_store or CredentialStore(profile=profile)
         credentials = store.load()
         if credentials is None:
-            raise CredentialError(
-                f"nenhum login encontrado para o perfil '{profile}'; "
-                "execute hubla-cli login"
-            )
+            if password_allowed:
+                return cls(
+                    auth=HublaAuth.from_environment(
+                        email=env_email,
+                        allow_password_login=True,
+                    ),
+                    **kwargs,
+                )
+            if profile != "default":
+                raise CredentialError(
+                    f"nenhum login encontrado para o perfil '{profile}'; "
+                    "execute hubla login --interactive"
+                )
+            raise PortalSessionExpiredError(SESSION_MISSING_MESSAGE)
+        update = getattr(store, "update_refresh_token", None)
         return cls(
             auth=HublaAuth(
                 sign_key=os.getenv("HUBLA_SIGN_KEY"),
                 email=credentials.email,
+                password=env_password if password_allowed else None,
                 refresh_token=credentials.refresh_token,
+                allow_password_login=password_allowed,
+                on_session_update=(
+                    (lambda tokens: update(tokens.refresh_token))
+                    if callable(update)
+                    else None
+                ),
             ),
             **kwargs,
         )
@@ -321,7 +354,7 @@ class HublaClient:
             if self._auth is None:
                 raise PublicApiUnsupported(
                     f"{method.upper()} {service}{path} não existe na API pública e não há "
-                    "login do portal neste perfil"
+                    "sessão do portal neste perfil; rode hubla login --interactive"
                 )
             self._transport = HublaTransport(
                 self._auth,

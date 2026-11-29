@@ -73,9 +73,11 @@ class FakeClient:
 class FakeStore:
     def __init__(self) -> None:
         self.saved: tuple[str, str] | None = None
+        self.details: Any = None
 
-    def save(self, email: str, refresh_token: str) -> str:
+    def save(self, email: str, refresh_token: str, **kwargs: Any) -> str:
         self.saved = (email, refresh_token)
+        self.details = kwargs.get("details")
         return "file"
 
     def load(self) -> StoredCredentials | None:
@@ -87,6 +89,7 @@ class FakeStore:
 
 class FakeTokens:
     refresh_token = "refresh-token"
+    local_id = "user-1"
 
 
 class FakeAuth:

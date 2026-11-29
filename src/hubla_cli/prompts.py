@@ -36,3 +36,12 @@ def prompt_api_token() -> str:
         is_password=True,
         style=_PROMPT_STYLE,
     ).strip()
+
+
+def prompt_verification_code() -> str:
+    """Prompt for the 6-digit e-mail code without echoing it."""
+    return prompt(
+        "Código de verificação (6 dígitos, entrada oculta): ",
+        is_password=True,
+        style=_PROMPT_STYLE,
+    ).strip()

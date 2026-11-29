@@ -1,0 +1,34 @@
+"""Shared test safety: tests never reach Hubla/Firebase nor touch real profiles."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any
+
+import pytest
+import requests
+
+
+class NetworkBlockedError(AssertionError):
+    """Raised when a test tries to open a real HTTP connection."""
+
+
+@pytest.fixture(autouse=True)
+def block_real_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail any real HTTP request so a test can never log in or write for real."""
+
+    def refuse(self: Any, method: str, url: str, *args: Any, **kwargs: Any) -> Any:
+        raise NetworkBlockedError(f"rede real bloqueada nos testes: {method} {url}")
+
+    monkeypatch.setattr(requests.Session, "request", refuse)
+
+
+@pytest.fixture(autouse=True)
+def isolate_hubla_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Hide the operator's HUBLA_* variables and real profile directory."""
+    for name in list(os.environ):
+        if name.startswith("HUBLA_"):
+            monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
