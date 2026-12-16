@@ -32,3 +32,13 @@ def isolate_hubla_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -
             monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
+    # platformdirs ignores XDG_* on Windows and macOS: point the CLI's config and
+    # cache directories at the test's own folder so state never leaks between tests.
+    monkeypatch.setattr(
+        "hubla_cli.credentials.user_config_path",
+        lambda appname=None, *args, **kwargs: tmp_path / "xdg-config" / str(appname),
+    )
+    monkeypatch.setattr(
+        "hubla_cli.resources.public.user_cache_path",
+        lambda appname=None, *args, **kwargs: tmp_path / "xdg-cache" / str(appname),
+    )

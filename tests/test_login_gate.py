@@ -328,7 +328,8 @@ def test_saved_session_is_reused_without_password_even_with_env_password(
     assert auth.get_token() == "id-2"
     assert session.urls() == [SECURE_TOKEN_URL]
     assert auth._password is None
-    assert stat.S_IMODE(store.profile_path.stat().st_mode) == 0o600
+    if os.name != "nt":
+        assert stat.S_IMODE(store.profile_path.stat().st_mode) == 0o600
 
 
 def test_rotated_refresh_token_is_persisted_in_the_private_file(

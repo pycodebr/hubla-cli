@@ -475,7 +475,7 @@ def _login_status(ctx: typer.Context) -> None:
         "profile": runtime.profile,
         "portal_session": "missing",
         "source": None,
-        "password_login_attempted": False,
+        "password_login_attempted": False,  # nosec B105
     }
     gate = SignInGateStore(profile=runtime.profile).load()
     if gate:
