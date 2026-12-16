@@ -4,7 +4,7 @@ description: Use when a user wants to consultar ou gerenciar sua própria conta 
 license: MIT
 compatibility: Requer o executável hubla-cli instalado, acesso à internet e uma conta Hubla autorizada pelo usuário.
 metadata:
-  version: "0.4.1"
+  version: "0.5.0"
 ---
 
 # Hubla CLI
@@ -41,6 +41,8 @@ hubla-cli --json status
 ```
 
 O terminal separado deve usar o mesmo computador, usuário do sistema e ambiente em que o CLI foi instalado. Em uma VPS, o usuário deve executar o login por SSH nessa VPS. Um terminal local não compartilha credenciais com containers, sandboxes ou máquinas remotas.
+
+Se a Hubla exigir o código por e-mail (`SIGN_IN_GATE`/`MFA_REQUIRED`), peça ao usuário para rodar `hubla-cli login --interactive` no terminal separado e aguarde `autenticado`; depois confirme com `hubla-cli --json login --status` (não faz login por senha). Nunca repita login por senha em scripts: cada tentativa pode enviar um e-mail de código. Sem sessão válida, o CLI falha com `sessão do portal expirada`; não use `--allow-password-login` sem pedido explícito do usuário.
 
 Nunca peça que a pessoa envie e-mail, senha, token ou código de autenticação pelo chat, em argumento de comando, arquivo, log ou variável escrita por você. O prompt de login mascara a senha com asteriscos. O CLI não salva a senha; guarda somente o token renovável no cofre do sistema ou, quando ele não existe, em arquivo privado do usuário.
 

@@ -6,6 +6,38 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o 
 
 ## [Não lançado]
 
+## [0.5.0] - 2026-12-16
+
+### Adicionado
+
+- `hubla-cli login --interactive`: login do portal com o código de verificação enviado por e-mail quando a Hubla
+  responde `SIGN_IN_GATE` (`MFA_REQUIRED`). Só roda em terminal interativo; o código é pedido com entrada oculta e
+  validado em `POST /auth/signin/password/verify-code`, como no portal.
+- `hubla-cli login --status`: diz se a sessão salva do portal funciona, sem login por senha (saída 0 ou 2).
+- Opção global `--allow-password-login` (biblioteca: `allow_password_login=True`), única forma de permitir login por
+  `HUBLA_EMAIL`/`HUBLA_PASSWORD`.
+- Erros `SignInGateError`, `MfaRequiredError`, `VerificationCodeError` e `PortalSessionExpiredError`.
+- Registro local (`0600`) do último bloqueio de login, sem desafio nem código, para não pedir outro e-mail antes de
+  `nextRetryDate`.
+
+### Alterado
+
+- A sessão salva do perfil tem prioridade sobre `HUBLA_EMAIL`/`HUBLA_PASSWORD`; sem sessão, ou com a sessão recusada,
+  o cliente falha com “sessão do portal expirada: rode hubla login --interactive” em vez de entrar por senha.
+- Token renovável devolvido na renovação substitui o salvo; arquivo de sessão com permissão aberta é recusado.
+- `logout` apaga a sessão salva mesmo com `HUBLA_EMAIL`/`HUBLA_PASSWORD` no ambiente (só recusa com
+  `HUBLA_REFRESH_TOKEN`).
+
+### Corrigido
+
+- `members.find_exact_by_email` (portal e API pública) não achava o membro quando a busca da Hubla ainda indexava o
+  e-mail antigo da conta, embora a listagem já mostrasse o novo. Sem correspondência exata na busca, o cliente lê os
+  membros do produto sem termo de busca e compara o e-mail exato; `change_cohorts_with_readback` passa a funcionar
+  nesses casos.
+- O bloqueio `SIGN_IN_GATE` deixou de aparecer como “credenciais inválidas”, e o cliente não repete o login por senha
+  depois dele (nem na repetição após HTTP 401).
+- Falha de rede na autenticação é relatada como erro de rede (`AuthNetworkError`).
+
 ## [0.4.1] - 2026-11-09
 
 ### Corrigido
@@ -100,7 +132,8 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o 
 - Agent Skill com instalação automática para harnesses compatíveis.
 - Testes, lint, build e CI multiplataforma.
 
-[Não lançado]: https://github.com/pycodebr/hubla-cli/compare/v0.4.1...HEAD
+[Não lançado]: https://github.com/pycodebr/hubla-cli/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/pycodebr/hubla-cli/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/pycodebr/hubla-cli/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/pycodebr/hubla-cli/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/pycodebr/hubla-cli/compare/v0.2.1...v0.3.0

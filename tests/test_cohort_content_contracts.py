@@ -10,6 +10,7 @@ from hubla_cli.errors import (
     AmbiguousMemberError,
     CohortReadbackError,
     MemberFilterIgnoredError,
+    MemberNotFoundError,
 )
 
 
@@ -160,6 +161,33 @@ def test_find_exact_member_by_product_and_email() -> None:
     member = client.members.find_exact_by_email("product-1", "MEMBER@example.test")
 
     assert member["id"] == "member-1"
+
+
+def test_find_exact_member_falls_back_when_search_indexes_an_old_email() -> None:
+    """Hubla search keeps the previous e-mail; the listing shows the new one."""
+    transport = FakeTransport()
+    row = {
+        "id": "member-1",
+        "productId": "product-1",
+        "email": "new@example.test",
+        "cohortIds": ["cohort-1"],
+    }
+
+    def actives(call: dict[str, Any]) -> Any:
+        search = call["params"]["search"]
+        items = [row] if search in ("", "old@example.test") else []
+        return {"items": items, "itemsQuantityTotal": len(items)}
+
+    transport.responses["/members/actives/list"] = actives
+    client = HublaClient(transport=transport)
+
+    member = client.members.find_exact_by_email("product-1", "new@example.test")
+
+    assert member["id"] == "member-1"
+    searches = [call["params"]["search"] for call in transport.calls]
+    assert searches == ["new@example.test", ""]
+    with pytest.raises(MemberNotFoundError):
+        client.members.find_exact_by_email("product-1", "other@example.test")
 
 
 def test_find_exact_member_rejects_an_ignored_product_filter() -> None:

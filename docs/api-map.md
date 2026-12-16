@@ -272,6 +272,7 @@ Valores enviados a `finance.withdraw` usam centavos. Moeda, valor, dispositivo e
 | POST | `web` | `/mfa/verify` | alteração confirmada |
 | PUT | `web` | `/user/save-user-login-preferences` | alteração confirmada |
 | PUT | `web` | `/auth/email` | alteração confirmada |
+| POST | `web` | `/auth/signin/password/verify-code` | segundo passo do login (`login --interactive`); sem `Authorization`; corpo `{challengeId, code:<int>}`; resposta `{token}` (custom token Firebase) |
 | POST | `functions` | `/userInfo/setBasicInfo/pt` | alteração confirmada |
 | POST | `functions` | `/userInfo/updateNotificationSettings/pt` | alteração confirmada |
 | GET | `web` | `/user/roleplay/collaborators` | leitura |

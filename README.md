@@ -148,9 +148,29 @@ Saia e apague a sessão local:
 hubla-cli logout
 ```
 
-Se a autenticação vier de variáveis de ambiente, `logout` não declara sucesso: remova as variáveis no processo ou no gerenciador de segredos que iniciou o CLI.
+Se a sessão vier de `HUBLA_REFRESH_TOKEN` no ambiente, `logout` não declara sucesso: remova a variável no processo ou no gerenciador de segredos que iniciou o CLI. `logout` apaga só a cópia local; não revoga a sessão na Hubla.
 
-Contas com CAPTCHA ou MFA não suportado devem concluir a verificação pelo portal oficial. O CLI não tenta contornar essas proteções.
+### Código de verificação por e-mail (`SIGN_IN_GATE`)
+
+A Hubla pode exigir, depois da senha, um código de 6 dígitos enviado ao e-mail da conta. O login por senha responde então com `SIGN_IN_GATE` (`MFA_REQUIRED`) e o CLI mostra essa causa, nunca “credenciais inválidas”. Cada login por senha pode gerar um novo e-mail, por isso o CLI não repete a tentativa.
+
+Quem recebe o código entra uma vez, no próprio terminal (mesmo computador e usuário do sistema):
+
+```bash
+hubla-cli login --interactive
+```
+
+O comando só roda em terminal interativo, pede e-mail, senha e o código (entrada oculta) e valida pelo mesmo fluxo do portal. O código nunca é aceito por argumento, variável de ambiente ou stdin redirecionado. Até três códigos errados podem ser digitados para o mesmo desafio; depois disso, ou com código expirado, rode de novo depois do horário de reenvio informado (o CLI recusa um novo login antes disso para não gerar outro e-mail).
+
+A sessão renovável fica salva no perfil e os comandos seguintes só a renovam, sem senha. Para conferir sem tentar login por senha:
+
+```bash
+hubla-cli --json login --status    # código 0 = sessão válida; 2 = ausente, expirada ou com erro
+```
+
+Sem sessão salva, ou com a sessão recusada pela Hubla, o CLI falha com `sessão do portal expirada: rode hubla login --interactive` e **não** usa `HUBLA_EMAIL`/`HUBLA_PASSWORD`. A tentativa por senha só acontece com a opção explícita `--allow-password-login` (biblioteca: `allow_password_login=True`), que pode gerar um e-mail de código.
+
+CAPTCHA e outras verificações continuam no fluxo oficial. O CLI não tenta contornar essas proteções.
 
 ## API pública oficial (token de integração)
 
@@ -273,8 +293,8 @@ Resposta de erro:
 
 | Comando | Função |
 | --- | --- |
-| `login` | Autentica de modo interativo e salva somente o token renovável. |
-| `logout` | Remove a sessão do perfil atual. |
+| `login` | Autentica de modo interativo e salva somente o token renovável (`--interactive` com o código por e-mail, `--status` para conferir a sessão). |
+| `logout` | Apaga a sessão salva do perfil atual (não revoga na Hubla). |
 | `status` | Testa a sessão e lê a conta conectada. |
 | `doctor` | Verifica Python, configuração pública, credenciais e acesso à conta. |
 | `tui` | Abre a interface interativa somente leitura. |
@@ -497,7 +517,7 @@ Toda escrita na biblioteca também exige `confirm=True`.
 | Variável | Uso |
 | --- | --- |
 | `HUBLA_EMAIL` | E-mail da conta. |
-| `HUBLA_PASSWORD` | Senha somente em ambiente efêmero; prefira `login`. |
+| `HUBLA_PASSWORD` | Senha; só é usada com `--allow-password-login`. Prefira `login --interactive`. |
 | `HUBLA_REFRESH_TOKEN` | Token renovável fornecido externamente. |
 | `HUBLA_SIGN_KEY` | Sobrescreve a configuração pública descoberta automaticamente. |
 | `HUBLA_TIMEOUT` | Timeout em segundos. |
@@ -530,7 +550,7 @@ No Windows, abra um novo PowerShell para carregar o `PATH` de usuário atualizad
 
 ### Login inválido
 
-Confira o e-mail e a senha no portal Hubla. Muitas tentativas podem bloquear temporariamente o login. CAPTCHA ou MFA adicional deve ser concluído no fluxo oficial.
+Confira o e-mail e a senha no portal Hubla. Muitas tentativas podem bloquear temporariamente o login. Se a mensagem citar `SIGN_IN_GATE`/`MFA_REQUIRED`, a senha está certa e a Hubla espera o código do e-mail: rode `hubla-cli login --interactive` uma vez, no terminal de quem recebe o código, sem repetir o login por scripts.
 
 ### A API retornou 404 ou 422
 

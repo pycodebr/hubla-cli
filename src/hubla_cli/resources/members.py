@@ -211,7 +211,13 @@ class MembersResource(ResourceBase):
         page_size: int = 25,
         types: Sequence[str] | None = None,
     ) -> Mapping[str, Any]:
-        """Return exactly one product member matching an e-mail address."""
+        """Return exactly one product member matching an e-mail address.
+
+        Hubla's search can keep indexing a member's previous e-mail after the
+        account e-mail changes, while the listing already shows the new one.
+        When the search finds no exact match, the product's members are read
+        without a search term and matched locally by the exact e-mail.
+        """
         expected_email = email.strip().casefold()
         members = self.all(
             product_id,
@@ -219,6 +225,11 @@ class MembersResource(ResourceBase):
             types=types,
             search=email,
         )
+        if not any(
+            isinstance(member, Mapping) and _member_email(member) == expected_email
+            for member in members
+        ):
+            members = self.all(product_id, page_size=page_size, types=types)
         for member in members:
             if not isinstance(member, Mapping):
                 continue
