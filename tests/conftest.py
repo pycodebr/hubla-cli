@@ -42,3 +42,11 @@ def isolate_hubla_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -
         "hubla_cli.resources.public.user_cache_path",
         lambda appname=None, *args, **kwargs: tmp_path / "xdg-cache" / str(appname),
     )
+    # Linux CI has no system keyring; macOS and Windows do. Use the same file
+    # backend everywhere unless a test injects its own keyring explicitly.
+    try:
+        import keyring
+        from keyring.backends import fail
+    except ImportError:  # pragma: no cover - keyring is an optional extra
+        return
+    monkeypatch.setattr(keyring, "get_keyring", lambda: fail.Keyring())
