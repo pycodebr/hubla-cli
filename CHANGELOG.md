@@ -28,6 +28,10 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o 
 
 ### Corrigido
 
+- `members.find_exact_by_email` (portal e API pública) não achava o membro quando a busca da Hubla ainda indexava o
+  e-mail antigo da conta, embora a listagem já mostrasse o novo. Sem correspondência exata na busca, o cliente lê os
+  membros do produto sem termo de busca e compara o e-mail exato; `change_cohorts_with_readback` passa a funcionar
+  nesses casos.
 - O bloqueio `SIGN_IN_GATE` deixou de aparecer como “credenciais inválidas”, e o cliente não repete o login por senha
   depois dele (nem na repetição após HTTP 401).
 - Falha de rede na autenticação é relatada como erro de rede (`AuthNetworkError`).

@@ -432,6 +432,23 @@ def test_find_exact_merges_rows_of_the_same_person() -> None:
         client.members.find_exact_by_email("legacy-1", "a@x.com")
 
 
+def test_find_exact_falls_back_when_search_indexes_an_old_email() -> None:
+    row = {"id": "m1", "email": "new@x.com", "cohortIds": ["c1"]}
+
+    def handler(method: str, path: str, kwargs: dict[str, Any]) -> Any:
+        search = kwargs["params"].get("search", "")
+        items = [row] if search in ("", "old@x.com") else []
+        return {"items": items, "total": len(items), "page": 1, "lastPage": 1}
+
+    client = public_client(handler)
+    member = client.members.find_exact_by_email("legacy-1", "new@x.com")
+    assert member["id"] == "m1"
+    searches = [
+        k["params"].get("search", "") for _, _, k in client._public_transport.calls
+    ]
+    assert searches == ["new@x.com", ""]
+
+
 def test_free_access_without_offer_uses_public_invites() -> None:
     client = public_client(lambda m, p, k: {"status": [{"isCreated": True}]})
     client.members.create_free_subscription(

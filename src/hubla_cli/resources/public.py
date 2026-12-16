@@ -15,7 +15,7 @@ import json
 import math
 import os
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -752,14 +752,23 @@ class PublicMembersResource(_PublicMixin, MembersResource):
         The Public API returns one row per access, so the same person can appear
         more than once with the same ID. Rows are merged (cohorts united) only
         when they share the ID; different IDs for one e-mail stay ambiguous.
+        Hubla's search can keep indexing a previous e-mail after the account
+        e-mail changes, so an empty search result falls back to reading the
+        product's participants and matching the exact e-mail locally.
         """
         del page_size
         expected = email.strip().casefold()
-        rows = [
-            row
-            for row in self.all(product_id, types=types, search=email)
-            if str(row.get("email") or "").strip().casefold() == expected
-        ]
+
+        def exact(rows: Iterable[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+            return [
+                row
+                for row in rows
+                if str(row.get("email") or "").strip().casefold() == expected
+            ]
+
+        rows = exact(self.all(product_id, types=types, search=email))
+        if not rows:
+            rows = exact(self.all(product_id, types=types))
         if not rows:
             raise MemberNotFoundError(
                 "nenhum membro ativo corresponde ao produto e e-mail informados"
