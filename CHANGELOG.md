@@ -6,6 +6,8 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o 
 
 ## [Não lançado]
 
+## [0.5.0] - 2026-12-16
+
 ### Adicionado
 
 - `hubla-cli login --interactive`: login do portal com o código de verificação enviado por e-mail quando a Hubla
@@ -130,7 +132,8 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o 
 - Agent Skill com instalação automática para harnesses compatíveis.
 - Testes, lint, build e CI multiplataforma.
 
-[Não lançado]: https://github.com/pycodebr/hubla-cli/compare/v0.4.1...HEAD
+[Não lançado]: https://github.com/pycodebr/hubla-cli/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/pycodebr/hubla-cli/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/pycodebr/hubla-cli/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/pycodebr/hubla-cli/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/pycodebr/hubla-cli/compare/v0.2.1...v0.3.0
